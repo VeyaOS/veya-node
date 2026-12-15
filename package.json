@@ -1,7 +1,7 @@
 {
   "name": "veya-node",
-  "version": "1.1.0",
-  "description": "Official Veya API SDK for Node.js",
+  "version": "1.1.1",
+  "description": "Official zero-custody Bitcoin & RGB (USDT) API SDK for Veya Merchant OS",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
@@ -15,11 +15,16 @@
   },
   "keywords": [
     "veya",
+    "veyaos",
+    "bitcoin",
+    "rgb",
+    "usdt",
+    "utexo",
+    "self-custody",
     "payments",
-    "crypto",
     "invoices",
-    "api",
-    "btcpay"
+    "webhooks",
+    "api"
   ],
   "author": "Veya",
   "license": "MIT",
@@ -28,17 +33,17 @@
     "typescript": "^5.0.0"
   },
   "engines": {
-    "node": ">=14.0.0"
+    "node": ">=18.0.0"
   },
   "publishConfig": {
     "access": "public"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/VeyaOS/veya-node.git"
+    "url": "git+https://github.com/VeyaOS/veya-node.git"
   },
   "bugs": {
     "url": "https://github.com/VeyaOS/veya-node/issues"
   },
-  "homepage": "https://github.com/VeyaOS/veya-node#readme"
+  "homepage": "https://veyaos.xyz/docs/sdk/installation"
 }

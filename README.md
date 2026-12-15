@@ -1,21 +1,16 @@
-# Veya Node.js SDK
+# Veya Node.js SDK (`veya-node`)
 
-[![npm version](https://img.shields.io/npm/v/veya-node.svg)](https://www.npmjs.com/package/veya-node)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![TypeScript](https://img.shields.io/badge/TypeScript-Ready-blue.svg)](https://www.typescriptlang.org/)
+The official zero-dependency Node.js & TypeScript SDK for the **Veya Merchant OS API v1.1** (`https://veyaos.xyz/api/v1`).
 
-The official Node.js SDK for the VeyaOS API. 
-
-Build custom payment flows, manage customers, generate crypto invoices, and listen to real-time events on your account securely.
+Accept zero-custody **Bitcoin** and **RGB (USDT via UTEXO)** payments, issue live invoices 24/7 from your **Owner Receive Pool**, embed Veya Checkout modals, manage customers, and verify HMAC-SHA256 webhooks with constant-time security.
 
 ## Features
 
-- **TypeScript Native:** Fully typed requests, responses, and errors.
-- **Idempotency Built-in:** Safe automatic retries for failed network requests.
-- **Defence-in-Depth Webhooks:** Best-in-class webhook verification with replay attack and timing attack protection.
-- **Exponential Backoff:** Gracefully handles rate limits and transient server errors.
-
----
+- **Zero Runtime Dependencies:** Built directly on Node's native `fetch` and `crypto`.
+- **TypeScript Native:** Full types for invoices, overpayment variance, receive pool health, webhooks, and structured errors.
+- **Built-in Idempotency & Retries:** Automatic exponential backoff with jitter on `429` / `5xx` responses using your `Idempotency-Key`.
+- **Hardened Webhooks:** Constant-time `crypto.timingSafeEqual` HMAC-SHA256 verification with 5-minute replay protection (`verify` and `verifyBuffer`).
+- **Owner Receive Pool Aware:** Typed `VeyaWalletLockedError` (`423 RECEIVE_POOL_EMPTY`) and `veya.account.retrieve()` pool telemetry.
 
 ## Installation
 
@@ -27,230 +22,241 @@ yarn add veya-node
 pnpm add veya-node
 ```
 
-> **Requirements:** Node.js 14.0.0 or higher.
-
----
+**Requirements:** Node.js `18.0.0` or higher.
 
 ## Initialization
 
-Initialize the SDK with your secret API key from your VeyaOS Dashboard.
+Create a scoped API key in your Veya Dashboard under **Developers → API Keys**:
 
-```typescript
+```ts
 import { Veya } from 'veya-node';
 
 const veya = new Veya({
-  // Use your test key for development (starts with vk_test_)
-  // Use your live key for production (starts with vk_ut_)
-  apiKey: process.env.VEYA_API_KEY,
-  
-  // Optional: Required only if you are verifying webhooks
-  webhookSecret: process.env.VEYA_WEBHOOK_SECRET
+  // Live keys start with vk_ut_... | Test keys start with vk_test_...
+  apiKey: process.env.VEYA_API_KEY!,
+  // Optional: required only when verifying incoming webhooks
+  webhookSecret: process.env.VEYA_WEBHOOK_SECRET,
 });
 ```
-
----
 
 ## Usage
 
-### 1. Invoices
+### 1. Account & Receive Pool Health
 
-Invoices represent a request for payment from a customer.
+Check your workspace status and how many unused public witness slots remain in your **Owner Receive Pool**:
+
+```ts
+const account = await veya.account.retrieve();
+console.log(account.storeName, account.receivePool.available);
+```
+
+### 2. Invoices
 
 #### Create an Invoice
 
-Creating an invoice returns a `paymentUrl` where you can redirect your customer to pay via crypto. POST requests are automatically idempotent if you provide an `idempotencyKey`.
+In live mode (`vk_ut_...`), Veya atomically claims a fresh receive slot from your Owner Receive Pool (`FOR UPDATE SKIP LOCKED`), even while the owner's browser wallet is locked or offline.
 
-```typescript
+```ts
+import { VeyaWalletLockedError } from 'veya-node';
+
 try {
   const invoice = await veya.invoices.create(
     {
-      amount: 150.00,
-      currency: 'USDT', // Defaults to USD
-      description: 'Order #1234 - Pro Plan',
+      amount: 150.0,
+      currency: 'USDT', // 'USDT' or 'BTC'
+      description: 'Order #1234 (Pro Plan)',
       customerEmail: 'alice@example.com',
-      customerName: 'Alice Smith'
+      customerName: 'Alice Smith',
     },
-    'order_1234' // Optional idempotency key for safe retries
+    'order_1234' // Idempotency key for safe retries
   );
 
-  console.log(`Redirect customer to: ${invoice.paymentUrl}`);
+  // Redirect to hosted checkout or open via VeyaCheckout.open({ invoiceNum })
+  console.log(invoice.invoiceNum, invoice.checkoutUrl);
 } catch (error) {
-  console.error('Failed to create invoice:', error);
+  if (error instanceof VeyaWalletLockedError) {
+    console.error('Owner receive pool empty. Unlock Veya Wallet to refill.');
+  } else {
+    console.error('Failed to create invoice:', error);
+  }
 }
 ```
 
-#### Retrieve an Invoice
+#### Retrieve an Invoice (by CUID or `INV-XXXXXXXX`)
 
-```typescript
-const invoice = await veya.invoices.retrieve('inv_abc123');
+```ts
+const invoice = await veya.invoices.retrieve('INV-A1B2C3D4');
 
 if (invoice.status === 'PAID') {
-  console.log('Payment confirmed!');
+  console.log({
+    settledAmount: invoice.settledAmount,
+    variance: invoice.variance, // Positive value if customer overpaid
+    txHash: invoice.txHash,
+    receiptUrl: invoice.receiptUrl,
+  });
 }
 ```
 
-#### List Invoices
+#### List Invoices (Cursor Pagination)
 
-```typescript
-const { data, meta } = await veya.invoices.list({
+```ts
+const { data, pagination } = await veya.invoices.list({
   status: 'PAID',
   limit: 20,
-  page: 1
 });
 
-console.log(`Found ${meta.total} paid invoices.`);
+console.log(`Loaded ${data.length} invoices. Has more:`, pagination.hasMore);
 ```
 
-### 2. Customers
+#### Cancel an Invoice
 
-Customers allow you to track users and their associated payment history over time.
+```ts
+await veya.invoices.cancel('clxt123abc0000abcde');
+```
 
-#### Create a Customer
+### 3. Drop-In Checkout Modal (`embed.js`)
 
-```typescript
+Open Veya Checkout as a sleek overlay inside your own website instead of redirecting away:
+
+```html
+<script src="https://veyaos.xyz/embed.js"></script>
+<button onclick="VeyaCheckout.open({
+  invoiceNum: 'INV-A1B2C3D4',
+  onPaid: (e) => console.log('Paid:', e.txHash, e.receiptUrl),
+  onClose: () => console.log('Closed')
+})">
+  Pay with Veya
+</button>
+```
+
+### 4. Customers
+
+```ts
 const customer = await veya.customers.create(
-  {
-    name: 'Bob Jones',
-    email: 'bob@example.com',
-    phone: '+1234567890'
-  },
-  'user_bob123' // Optional idempotency key
+  { name: 'Bob Jones', email: 'bob@example.com', phone: '+1234567890' },
+  'user_bob123'
 );
+
+const fetched = await veya.customers.retrieve(customer.id);
+const updated = await veya.customers.update(customer.id, { name: 'Robert Jones' });
+const { data: customers } = await veya.customers.list({ limit: 25 });
 ```
 
-#### Retrieve a Customer
+### 5. Webhooks
 
-```typescript
-const customer = await veya.customers.retrieve('cus_xyz789');
-console.log(`${customer.name} has spent ${customer.totalVolume}`);
+#### Manage Webhooks & Inspect Deliveries
+
+```ts
+// Register endpoint (returns one-time whsec_... signing secret)
+const endpoint = await veya.webhooks.register('https://api.mysite.com/webhooks/veya');
+
+// Inspect current config
+const current = await veya.webhooks.retrieve();
+
+// Fire a signed webhook.test ping (rate-limited to 10/min)
+const ping = await veya.webhooks.test();
+
+// Inspect recent delivery logs
+const { data: deliveries } = await veya.webhooks.deliveries(25);
+
+// Remove endpoint
+await veya.webhooks.remove();
 ```
 
----
+#### Verify Webhook Signatures (Express.js)
 
-## Webhooks
+> **CRITICAL:** Always pass the **raw, unparsed request body** (`Buffer` or `string`) before any JSON parser touches it.
 
-Webhooks allow Veya to notify your application in real-time when an asynchronous event occurs, such as a customer successfully paying an invoice.
-
-### Verifying Webhooks Securely
-
-Veya signs all webhook events to prevent replay attacks and tampering. The SDK provides a rigorous `verify` method to handle the cryptography for you.
-
-> ⚠️ **CRITICAL:** You must pass the **RAW** request body as a string or Buffer. Do not parse it with `JSON.parse()` first, as this alters the spacing and will invalidate the cryptographic signature.
-
-#### Express.js Example
-
-```typescript
+```ts
 import express from 'express';
 import { Veya, VeyaWebhookSignatureError } from 'veya-node';
 
 const app = express();
 const veya = new Veya({
-  apiKey: process.env.VEYA_API_KEY,
-  webhookSecret: process.env.VEYA_WEBHOOK_SECRET
+  apiKey: process.env.VEYA_API_KEY!,
+  webhookSecret: process.env.VEYA_WEBHOOK_SECRET!,
 });
 
-// Use express.raw() to capture the exact raw body string
-app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
-  const signature = req.headers['x-veya-signature'];
-  const rawBody = req.body.toString('utf8');
+app.post('/webhooks/veya', express.raw({ type: 'application/json' }), (req, res) => {
+  const signature = req.headers['x-veya-signature'] as string;
 
   try {
-    // This will securely verify the signature, check the timestamp for replay attacks,
-    // and parse the JSON for you.
-    const event = veya.webhooks.verify(rawBody, signature);
+    const event = veya.webhooks.verifyBuffer(req.body, signature);
 
-    if (event.type === 'invoice.paid') {
-      console.log(`Invoice ${event.invoice.id} was paid! Fulfilling order...`);
+    if (event.event === 'invoice.paid') {
+      const { invoiceNum, settledAmount, variance, txHash, receiptUrl } = event.invoice;
+      console.log('Settled:', { invoiceNum, settledAmount, variance, txHash, receiptUrl });
     }
 
-    res.status(200).send('OK');
+    res.status(200).json({ received: true });
   } catch (error) {
     if (error instanceof VeyaWebhookSignatureError) {
-      console.error('Invalid Webhook Signature', error.message);
-      res.status(400).send('Invalid signature');
-    } else {
-      res.status(500).send('Server Error');
+      return res.status(400).send('Invalid signature');
     }
+    return res.status(500).send('Server error');
   }
 });
 ```
 
-#### Next.js App Router Example
+#### Verify Webhook Signatures (Next.js App Router)
 
-```typescript
+```ts
 import { Veya } from 'veya-node';
 
 const veya = new Veya({
-  apiKey: process.env.VEYA_API_KEY,
-  webhookSecret: process.env.VEYA_WEBHOOK_SECRET
+  apiKey: process.env.VEYA_API_KEY!,
+  webhookSecret: process.env.VEYA_WEBHOOK_SECRET!,
 });
 
 export async function POST(req: Request) {
-  const payload = await req.text(); // Get raw string
+  const rawBody = await req.text();
   const signature = req.headers.get('x-veya-signature');
-
-  if (!signature) {
-    return new Response('Missing signature', { status: 400 });
-  }
+  if (!signature) return new Response('Missing signature', { status: 400 });
 
   try {
-    const event = veya.webhooks.verify(payload, signature);
-    // Process event...
-    return new Response('OK', { status: 200 });
-  } catch (err) {
-    return new Response('Invalid Signature', { status: 400 });
+    const event = veya.webhooks.verify(rawBody, signature);
+    if (event.event === 'invoice.paid') {
+      // Fulfill order idempotently using event.invoice.invoiceNum
+    }
+    return Response.json({ received: true });
+  } catch {
+    return new Response('Invalid signature', { status: 400 });
   }
 }
 ```
-
----
 
 ## Error Handling
 
-The SDK throws structured, typed errors so you can handle issues programmatically.
-
-```typescript
-import { VeyaRateLimitError, VeyaValidationError, VeyaAuthenticationError } from 'veya-node';
+```ts
+import {
+  VeyaAuthenticationError,
+  VeyaRateLimitError,
+  VeyaValidationError,
+  VeyaWalletLockedError,
+} from 'veya-node';
 
 try {
-  await veya.invoices.create({ /* ... */ });
+  await veya.invoices.create({ amount: 50, currency: 'USDT' });
 } catch (error) {
-  if (error instanceof VeyaValidationError) {
-    console.error('Validation failed:', error.fields);
+  if (error instanceof VeyaWalletLockedError) {
+    console.error('Receive pool empty (423): unlock Veya Wallet.');
+  } else if (error instanceof VeyaValidationError) {
+    console.error('Validation failed:', error.message);
   } else if (error instanceof VeyaRateLimitError) {
-    console.error(`Rate limited. Retry after ${error.retryAfter} seconds.`);
+    console.error(`Rate limited. Retry after ${error.retryAfter}s.`);
   } else if (error instanceof VeyaAuthenticationError) {
-    console.error('Check your API Key!');
-  } else {
-    console.error('API Error:', error.message);
+    console.error('Invalid or revoked API key.');
   }
 }
-```
-
-### Auto-Retries
-
-The SDK will automatically retry failed requests due to transient network issues (like `ECONNRESET` or timeouts) or HTTP `429 Rate Limit` / `5xx Server Error` responses. 
-
-It uses **exponential backoff with jitter** to retry safely up to 3 times (customizable via `maxRetries` during initialization). If the request is a `POST`, it will safely retry using the provided `idempotencyKey` to prevent double-charging.
-
----
-
-## TypeScript Support
-
-The SDK ships with comprehensive TypeScript definitions. You can import types directly:
-
-```typescript
-import { Invoice, Customer, CreateInvoiceRequest, WebhookEvent } from 'veya-node';
 ```
 
 ## Security
 
-- **API Key Masking:** If you accidentally log the `veya` client object, your API key will be redacted (`vk_ut_ab...[REDACTED]`).
-- **Constant-Time Verification:** Webhooks are verified using `crypto.timingSafeEqual` to prevent timing attacks.
-- **Replay Protection:** Webhooks older than 5 minutes are strictly rejected.
+- **API Key Masking:** Logging the `veya` client redacts your key (`vk_ut_ab...[REDACTED]`).
+- **Constant-Time Verification:** Webhooks use `crypto.timingSafeEqual` to prevent timing attacks.
+- **Replay Protection:** Signatures older than 5 minutes are rejected.
 
----
+## Documentation & Support
 
-## Support
-
-If you encounter any issues or need help integrating the SDK, please reach out to support@veyaos.xyz or open an issue on our GitHub repository.
+- Full Docs: [https://veyaos.xyz/docs](https://veyaos.xyz/docs)
+- Support: [support@veyaos.xyz](mailto:support@veyaos.xyz)
