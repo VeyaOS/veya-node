@@ -40,7 +40,7 @@ import { Veya } from 'veya-node';
 
 const veya = new Veya({
   // Use your test key for development (starts with vk_test_)
-  // Use your live key for production (starts with vk_live_)
+  // Use your live key for production (starts with vk_ut_)
   apiKey: process.env.VEYA_API_KEY,
   
   // Optional: Required only if you are verifying webhooks
@@ -245,7 +245,7 @@ import { Invoice, Customer, CreateInvoiceRequest, WebhookEvent } from 'veya-node
 
 ## Security
 
-- **API Key Masking:** If you accidentally log the `veya` client object, your API key will be redacted (`vk_live_ab...[REDACTED]`).
+- **API Key Masking:** If you accidentally log the `veya` client object, your API key will be redacted (`vk_ut_ab...[REDACTED]`).
 - **Constant-Time Verification:** Webhooks are verified using `crypto.timingSafeEqual` to prevent timing attacks.
 - **Replay Protection:** Webhooks older than 5 minutes are strictly rejected.
 

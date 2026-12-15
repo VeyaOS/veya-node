@@ -6,10 +6,10 @@ export interface VeyaConfig {
   /**
    * Your Veya API key.
    * Test keys start with:  vk_test_
-   * Live keys start with:  vk_live_
+   * Live keys start with:  vk_ut_
    *
    * Get yours from the Veya merchant dashboard under
-   * Settings → API Keys.
+   * Developers → API Keys.
    *
    * WARNING: Never hardcode this in client-side code.
    * Always load from environment variables.
@@ -59,7 +59,8 @@ export type Environment   = 'LIVE' | 'TEST';
 export type WebhookEventType =
   | 'invoice.paid'
   | 'invoice.expired'
-  | 'invoice.created';
+  | 'invoice.created'
+  | 'webhook.test';
 
 // ─────────────────────────────────────────────────────────────
 // Core Models
@@ -75,17 +76,38 @@ export interface Invoice {
   /** Invoice amount in the specified currency */
   amount: number;
 
-  /** Currency code. Example: USD, USDT, BTC */
+  /** Currency code. Example: USDT, VTEST, BTC */
   currency: string;
+
+  /** Actual proven settled amount (may exceed amount on overpayment) */
+  settledAmount?: number | null;
+
+  /** Currency in which the invoice settled */
+  settledCurrency?: string | null;
+
+  /** Overpayment/underpayment variance (settledAmount - amount) */
+  variance?: number | null;
 
   /** Current invoice status */
   status: InvoiceStatus;
+
+  /** On-chain settlement transaction ID once paid */
+  txHash?: string | null;
+
+  /** ISO 8601 settlement timestamp */
+  settledAt?: string | null;
+
+  /** ISO 8601 timestamp when the merchant's browser wallet accepted/claimed the transfer */
+  claimedAt?: string | null;
+
+  /** True if the payment confirmed after the original due date inside the claim window */
+  settledLate?: boolean;
 
   /** Human-readable description of the invoice */
   reference?: string;
 
   /** Associated customer object */
-  customer?: { id: string };
+  customer?: { id: string | null };
 
   /**
    * URL to redirect your customer to complete payment.
@@ -94,9 +116,17 @@ export interface Invoice {
   checkoutUrl?: string;
 
   /**
-   * Raw Bitcoin deposit address. Only included for BTC invoices.
+   * Public receipt URL once the invoice is PAID.
+   */
+  receiptUrl?: string | null;
+
+  /**
+   * Raw RGB invoice string or Bitcoin deposit address.
    */
   depositAddress?: string;
+
+  /** Recipient identifier bound to the RGB invoice, when applicable */
+  recipientId?: string;
 
   /** Environment in which this invoice was created */
   environment: Environment;
@@ -134,18 +164,65 @@ export interface Customer {
   createdAt: string;
 }
 
+export interface ReceivePoolStatus {
+  isBrowserWallet: boolean;
+  available: number | null;
+  ready: boolean;
+  lowWater: number | null;
+}
+
+export interface AccountInfo {
+  id: string;
+  storeName: string;
+  walletStatus: string;
+  walletConnected: boolean;
+  receivePool?: ReceivePoolStatus | null;
+  plan?: string;
+  apiKeyCount: number;
+  createdAt: string;
+}
+
+export interface WebhookEndpointInfo {
+  url: string;
+  createdAt: string;
+}
+
+export interface WebhookRegistration {
+  url: string;
+  secret: string;
+  _note?: string;
+}
+
+export interface WebhookTestResult {
+  delivered: boolean;
+  statusCode: number | null;
+  latencyMs: number;
+  error?: string;
+}
+
+export interface WebhookDeliveryLog {
+  id: string;
+  invoiceId: string | null;
+  event: string;
+  statusCode: number | null;
+  success: boolean;
+  attempt: number;
+  createdAt: string;
+}
+
 export interface WebhookEvent {
-  /** Type of event that occurred */
+  /** Type of event that occurred (matches both `event` and `type` fields) */
   type: WebhookEventType;
+  event?: WebhookEventType;
 
-  /** The invoice associated with this event */
-  invoice: Invoice;
+  /** The invoice associated with this event (absent on webhook.test) */
+  invoice?: Invoice;
 
-  /** Unique identifier for this specific event */
-  eventId: string;
+  /** Unique identifier for this specific event (when present) */
+  eventId?: string;
 
   /** ISO 8601 timestamp of when the event occurred */
-  timestamp: string;
+  timestamp?: string;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -227,6 +304,13 @@ export interface ListCustomersParams {
 
 export interface ApiResponse<T> {
   data: T;
+  pagination?: {
+    total: number;
+    page: number;
+    limit: number;
+    pages: number;
+  };
+  /** @deprecated Use `pagination` instead */
   meta?: {
     total: number;
     page: number;

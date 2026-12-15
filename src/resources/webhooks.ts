@@ -1,6 +1,13 @@
 import { createHmac, timingSafeEqual } from 'crypto';
-import { WebhookEvent }                from '../types';
-import { VeyaWebhookSignatureError }   from '../errors';
+import { VeyaClient } from '../client';
+import {
+  WebhookEvent,
+  WebhookEndpointInfo,
+  WebhookRegistration,
+  WebhookTestResult,
+  WebhookDeliveryLog,
+} from '../types';
+import { VeyaError, VeyaWebhookSignatureError } from '../errors';
 
 // Reject webhooks older than this to prevent replay attacks.
 // 5 minutes gives enough buffer for network delays and clock skew
@@ -12,20 +19,69 @@ const MAX_WEBHOOK_AGE_SECONDS  = 300;
 const MIN_SECRET_LENGTH = 32;
 
 export class WebhooksResource {
-  private readonly secret: string;
+  private readonly secret?: string;
+  private readonly client?: VeyaClient;
 
-  constructor(secret: string) {
-    // This validation also runs in the Veya constructor,
-    // but we repeat it here as a defence-in-depth measure
-    // in case WebhooksResource is ever instantiated directly.
-    if (!secret || secret.length < MIN_SECRET_LENGTH) {
-      throw new Error(
-        `Webhook secret must be at least ${MIN_SECRET_LENGTH} characters. ` +
-        `Use the secret from the Veya dashboard, not a custom string.`
+  constructor(secretOrClient: string | VeyaClient, maybeSecret?: string) {
+    if (typeof secretOrClient === 'string') {
+      if (!secretOrClient || secretOrClient.length < MIN_SECRET_LENGTH) {
+        throw new Error(
+          `Webhook secret must be at least ${MIN_SECRET_LENGTH} characters. ` +
+          `Use the secret from the Veya dashboard, not a custom string.`
+        );
+      }
+      this.secret = secretOrClient;
+    } else {
+      this.client = secretOrClient;
+      if (maybeSecret !== undefined) {
+        if (!maybeSecret || maybeSecret.length < MIN_SECRET_LENGTH) {
+          throw new Error(
+            `Webhook secret must be at least ${MIN_SECRET_LENGTH} characters. ` +
+            `Use the secret from the Veya dashboard, not a custom string.`
+          );
+        }
+        this.secret = maybeSecret;
+      }
+    }
+  }
+
+  private requireClient(): VeyaClient {
+    if (!this.client) {
+      throw new VeyaError(
+        'API webhook management requires initializing via new Veya({ apiKey }).',
+        400,
+        'missing_client'
       );
     }
+    return this.client;
+  }
 
-    this.secret = secret;
+  /** Register or update the webhook endpoint for the API key's environment. */
+  async register(url: string, idempotencyKey?: string): Promise<WebhookRegistration> {
+    return this.requireClient().post<WebhookRegistration>('/webhooks', { url }, idempotencyKey);
+  }
+
+  /** Retrieve the currently registered webhook endpoint. */
+  async retrieve(): Promise<WebhookEndpointInfo> {
+    return this.requireClient().get<WebhookEndpointInfo>('/webhooks');
+  }
+
+  /** Remove the registered webhook endpoint. */
+  async remove(): Promise<{ success: boolean; message: string }> {
+    return this.requireClient().delete<{ success: boolean; message: string }>('/webhooks');
+  }
+
+  /** Send a signed live test event (`webhook.test`) to the registered endpoint. */
+  async test(): Promise<WebhookTestResult> {
+    return this.requireClient().post<WebhookTestResult>('/webhooks/test', {});
+  }
+
+  /** List recent webhook delivery attempts for debugging. */
+  async deliveries(limit = 25): Promise<{ data: WebhookDeliveryLog[] }> {
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 100);
+    return this.requireClient().get<{ data: WebhookDeliveryLog[] }>(
+      `/webhooks/deliveries?limit=${safeLimit}`
+    );
   }
 
   /**
@@ -70,6 +126,14 @@ export class WebhooksResource {
    * );
    */
   verify(payload: string, signature: string): WebhookEvent {
+    if (!this.secret) {
+      throw new VeyaError(
+        'Webhook verification requires a webhookSecret. ' +
+        'Initialize the SDK with: new Veya({ apiKey: "...", webhookSecret: "..." })',
+        400,
+        'missing_webhook_secret'
+      );
+    }
     // ── Step 1: Parse and validate signature header format ──────────────
     //
     // Expected format: "t=1234567890,v1=abc123def456..."
@@ -185,7 +249,15 @@ export class WebhooksResource {
     // that failed signature verification.
 
     try {
-      return JSON.parse(payload) as WebhookEvent;
+      const parsed = JSON.parse(payload) as WebhookEvent;
+      // Normalize event/type so consumers can read either `event.type` or `event.event`
+      if (parsed && !parsed.type && parsed.event) {
+        parsed.type = parsed.event;
+      }
+      if (parsed && !parsed.event && parsed.type) {
+        parsed.event = parsed.type;
+      }
+      return parsed;
     } catch {
       throw new VeyaWebhookSignatureError(
         'Webhook signature is valid but the payload is not valid JSON. ' +

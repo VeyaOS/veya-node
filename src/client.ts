@@ -9,6 +9,7 @@ import {
   VeyaConflictError,
   VeyaValidationError,
   VeyaNotFoundError,
+  VeyaWalletLockedError,
   VeyaTimeoutError,
 } from './errors';
 
@@ -16,7 +17,7 @@ import {
 // Constants
 // ─────────────────────────────────────────────────────────────
 
-const SDK_VERSION         = '1.0.0';
+const SDK_VERSION         = '1.1.0';
 const DEFAULT_BASE_URL    = 'https://veyaos.xyz/api/v1';
 const DEFAULT_TIMEOUT     = 30_000;
 const DEFAULT_MAX_RETRIES = 3;
@@ -97,6 +98,19 @@ export class VeyaClient {
     // This guarantees safe retries without duplicate resource creation.
     return this.requestWithRetry<T>(
       'POST',
+      path,
+      body,
+      idempotencyKey ?? randomUUID()
+    );
+  }
+
+  async put<T>(
+    path:            string,
+    body:            object,
+    idempotencyKey?: string
+  ): Promise<T> {
+    return this.requestWithRetry<T>(
+      'PUT',
       path,
       body,
       idempotencyKey ?? randomUUID()
@@ -283,6 +297,7 @@ export class VeyaClient {
       case 401: return new VeyaAuthenticationError(message, body);
       case 404: return new VeyaNotFoundError(message, body);
       case 409: return new VeyaConflictError(message, body);
+      case 423: return new VeyaWalletLockedError(message, body);
       case 429: return new VeyaRateLimitError(message, retryAfter, body);
       default:  return new VeyaError(
                   message,

@@ -1,4 +1,5 @@
 import { VeyaClient }        from './client';
+import { AccountResource }   from './resources/account';
 import { InvoicesResource }  from './resources/invoices';
 import { CustomersResource } from './resources/customers';
 import { WebhooksResource }  from './resources/webhooks';
@@ -12,6 +13,7 @@ import { VeyaError }         from './errors';
 
 export * from './types';
 export * from './errors';
+export { AccountResource }   from './resources/account';
 export { InvoicesResource }  from './resources/invoices';
 export { CustomersResource } from './resources/customers';
 export { WebhooksResource }  from './resources/webhooks';
@@ -28,13 +30,18 @@ const MIN_WEBHOOK_SECRET_LENGTH = 32;
 
 export class Veya {
   private readonly client:   VeyaClient;
-  private _webhooks?:        WebhooksResource;
+
+  /** Account & receive-pool readiness */
+  readonly account:   AccountResource;
 
   /** Invoice operations: create, retrieve, list, cancel */
   readonly invoices:  InvoicesResource;
 
   /** Customer operations: create, retrieve, list */
   readonly customers: CustomersResource;
+
+  /** Webhook management (register, retrieve, remove, test, deliveries) and signature verification */
+  readonly webhooks:  WebhooksResource;
 
   /**
    * Whether this SDK instance is running in test mode.
@@ -65,7 +72,7 @@ export class Veya {
     if (!config.apiKey.startsWith('vk_')) {
       throw new VeyaError(
         `Invalid API key format. ` +
-        `Veya API keys start with "vk_test_" or "vk_live_". ` +
+        `Veya API keys start with "vk_test_" or "vk_ut_". ` +
         `Received a key starting with "${config.apiKey.slice(0, 6)}...". ` +
         `Check that you are using the correct key from the Veya dashboard.`,
         400,
@@ -80,7 +87,7 @@ export class Veya {
       console.warn(
         '[Veya SDK] ⚠️  TEST MODE ACTIVE\n' +
         '            No real payments will be processed.\n' +
-        '            Switch to a live key (vk_live_...) before going to production.'
+        '            Switch to a live key (vk_ut_...) before going to production.'
       );
     }
 
@@ -110,42 +117,10 @@ export class Veya {
     this.client = new VeyaClient(config);
 
     // ── Initialize Resources ───────────────────────────────────────────
+    this.account   = new AccountResource(this.client);
     this.invoices  = new InvoicesResource(this.client);
     this.customers = new CustomersResource(this.client);
-
-    // ── Initialize Webhooks (only if secret was provided) ──────────────
-    if (config.webhookSecret) {
-      this._webhooks = new WebhooksResource(config.webhookSecret);
-    }
-  }
-
-  /**
-   * Webhook verification resource.
-   *
-   * Requires webhookSecret to be set in your Veya config at initialization.
-   * Throws a clear error if the secret was not provided, rather than
-   * crashing with a null reference when your first webhook arrives.
-   *
-   * @throws {VeyaError} - If webhookSecret was not provided at initialization
-   *
-   * @example
-   * const veya = new Veya({
-   *   apiKey:        process.env.VEYA_API_KEY!,
-   *   webhookSecret: process.env.VEYA_WEBHOOK_SECRET!
-   * });
-   *
-   * const event = veya.webhooks.verify(payload, signature);
-   */
-  get webhooks(): WebhooksResource {
-    if (!this._webhooks) {
-      throw new VeyaError(
-        'Webhook verification requires a webhookSecret. ' +
-        'Initialize the SDK with: new Veya({ apiKey: "...", webhookSecret: "..." })',
-        400,
-        'missing_webhook_secret'
-      );
-    }
-    return this._webhooks;
+    this.webhooks  = new WebhooksResource(this.client, config.webhookSecret);
   }
 }
 

@@ -196,3 +196,17 @@ export class VeyaTimeoutError extends VeyaError {
     this.name = 'VeyaTimeoutError';
   }
 }
+
+/**
+ * Thrown when the merchant's browser wallet has no available pre-generated
+ * receive slots (HTTP 423 RECEIVE_POOL_EMPTY) and must be unlocked to refill.
+ */
+export class VeyaWalletLockedError extends VeyaError {
+  constructor(
+    message = 'No pre-generated receive slots available. Unlock your Veya Wallet to refresh invoice slots.',
+    raw?:     unknown
+  ) {
+    super(message, 423, 'RECEIVE_POOL_EMPTY', raw);
+    this.name = 'VeyaWalletLockedError';
+  }
+}
